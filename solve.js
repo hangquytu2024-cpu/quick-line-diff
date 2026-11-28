@@ -5,7 +5,7 @@
 
 const FORMAT = 'makefun-diff/1';
 const CONTEXT = 3;
-const NONE = -2; // an unreachable diagonal (jsdiff's undefined path)
+const NONE = 0x3fffffff; // an unreachable diagonal (jsdiff's undefined path): past every end, so no bound admits it
 
 /** Splits a text into lines, each keeping its "\n"; a last line without one is kept as is. */
 function splitLines(text) {
@@ -24,11 +24,16 @@ function splitLines(text) {
   return lines;
 }
 
-/** Integer ids for the lines of a and b between lo and the two his, equal lines sharing an id. */
+/**
+ * Integer ids for the lines of a and b between lo and the two his, equal lines sharing an id. Each array ends in a
+ * sentinel (-1 after a's lines, -2 after b's) that matches nothing, so a snake stops at either end unchecked.
+ */
 function internLines(a, aLo, aHi, b, bLo, bHi) {
   const ids = new Map();
-  const ia = new Int32Array(aHi - aLo);
-  const ib = new Int32Array(bHi - bLo);
+  const ia = new Int32Array(aHi - aLo + 1);
+  const ib = new Int32Array(bHi - bLo + 1);
+  ia[aHi - aLo] = -1;
+  ib[bHi - bLo] = -2;
   let next = 0;
   for (let i = aLo; i < aHi; i++) {
     let id = ids.get(a[i]);
@@ -70,14 +75,13 @@ function prevAt(T, d, k) {
   return k >= -pd && k <= pd ? T[rowStart(pd) + ((k + pd) >> 1)] : NONE;
 }
 
-function editOps(A, B) {
-  const n = A.length;
-  const m = B.length;
+// n and m are the line counts; A and B carry one sentinel past them.
+function editOps(A, B, n, m) {
   const max = n + m;
 
   let x = -1;
-  while (x + 1 < n && x + 1 < m && A[x + 1] === B[x + 1]) x++;
-  if (x + 1 >= n && x + 1 >= m) return backtrack(A, B, 0, 0);
+  while (A[x + 1] === B[x + 1]) x++;
+  if (x + 1 >= n && x + 1 >= m) return backtrack(n, m, 0, 0);
   traceBuf[0] = x;
 
   for (let d = 1; d <= max; d++) {
@@ -87,15 +91,18 @@ function editOps(A, B) {
     const prow = rowStart(d - 1); // row d - 1, slot j is diagonal -(d - 1) + 2j
     for (let i = 0, k = -d; i <= d; i++, k += 2) {
       // Diagonal k - 1 is slot i - 1 of row d - 1, diagonal k + 1 slot i; the edges read nothing there.
+      // NONE is huge, so an unreachable diagonal fails both bounds tests below on its own.
       const rem = i > 0 ? T[prow + i - 1] : NONE;
       const add = i < d ? T[prow + i] : NONE;
-      const canRemove = rem !== NONE && rem + 1 < n;
-      const canAdd = add !== NONE && add - k < m;
-      if (!canRemove && !canAdd) { T[row + i] = NONE; continue; }
-      let px = (canRemove ? rem + 1 : -2) >= (canAdd ? add : -2) ? rem + 1 : add;
+      const canRemove = rem + 1 < n;
+      const canAdd = add - k < m;
+      let px;
+      if (canRemove) px = canAdd && add > rem + 1 ? add : rem + 1;
+      else if (canAdd) px = add;
+      else { T[row + i] = NONE; continue; }
       let py = px - k;
-      while (py + 1 < m && px + 1 < n && A[px + 1] === B[py + 1]) { px++; py++; }
-      if (px + 1 >= n && py + 1 >= m) return backtrack(A, B, d, k);
+      while (A[px + 1] === B[py + 1]) { px++; py++; }
+      if (px + 1 >= n && py + 1 >= m) return backtrack(n, m, d, k);
       T[row + i] = px;
     }
   }
@@ -103,9 +110,7 @@ function editOps(A, B) {
 }
 
 /** Walks the trace back from (d, k) at the end, emitting ops in order. */
-function backtrack(A, B, dEnd, kEnd) {
-  const n = A.length;
-  const m = B.length;
+function backtrack(n, m, dEnd, kEnd) {
   const T = traceBuf;
   const ops = new Uint8Array(n + m);
   let w = n + m; // ops are written from the end
@@ -156,7 +161,7 @@ export function run(input) {
     else if (midB === 0) ops = new Uint8Array(midA).fill(1);
     else {
       const [A, B] = internLines(a, prefix, n - suffix, b, prefix, m - suffix);
-      ops = editOps(A, B);
+      ops = editOps(A, B, midA, midB);
     }
     let o = prefix, p = prefix, last = -1;
     for (let i = 0; i < ops.length; i++) {
